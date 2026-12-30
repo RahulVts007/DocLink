@@ -1,25 +1,35 @@
 {
   "name": "doclink",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "nodemon backend/src/index.js",
-    "build": "node -e \"console.log('No frontend build step required')\"",
+    "dev": "npm run build && nodemon --watch backend --ignore backend/local-db --ignore backend/storage backend/src/index.js",
+    "build": "tailwindcss -i frontend/src/styles.css -o frontend/static/app.css --minify",
     "start": "node backend/src/index.js",
-    "check": "node backend/src/index.js"
+    "check": "node --check backend/src/index.js && node --check frontend/static/app.js",
+    "test": "node --test tests/api.test.js"
   },
   "dependencies": {
-    "bcryptjs": "^2.4.3",
-    "cors": "^2.8.5",
+    "@electric-sql/pglite": "^0.6.4",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
     "dotenv": "^16.4.5",
-    "express": "^4.21.2",
-    "jsonwebtoken": "^9.0.2",
-    "multer": "^1.4.5-lts.1",
+    "express": "^4.22.3",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "luxon": "^3.7.2",
+    "multer": "^2.5.0",
     "pg": "^8.13.1",
-    "socket.io": "^4.8.1"
+    "socket.io": "^4.8.1",
+    "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
-    "nodemon": "^3.1.9"
+    "@tailwindcss/cli": "^4.3.5",
+    "nodemon": "^3.1.9",
+    "tailwindcss": "^4.3.5"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

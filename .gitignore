@@ -29,3 +29,9 @@ yarn-error.log*
 # local env files
 .env*.local
 
+
+# Local private database and browser test output
+backend/local-db/
+backend/test-data/
+test-results/
+playwright-report/

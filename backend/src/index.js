@@ -1,219 +1,99 @@
-import cors from "cors";
-import dotenv from "dotenv";
+import http from "node:http";
+import path from "node:path";
 import express from "express";
-import fs from "fs";
-import http from "http";
-import jwt from "jsonwebtoken";
+import cookieParser from "cookie-parser";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import { Server as SocketServer } from "socket.io";
 import multer from "multer";
-import path from "path";
-import { fileURLToPath } from "url";
-import { Server as SocketIOServer } from "socket.io";
+import { config, root } from "./config.js";
+import { initDb, closeDb, query } from "./db.js";
+import { authRouter, getSession } from "./auth.js";
+import { patientsRouter } from "./routes/patients.js";
+import { doctorsRouter } from "./routes/doctors.js";
+import { appointmentsRouter } from "./routes/appointments.js";
+import { operationsRouter } from "./routes/operations.js";
+import { HttpError, route } from "./errors.js";
 
-import { doctors } from "../data/doctors.js";
-import {
-  createAppointment,
-  createPatient,
-  getAppointmentById,
-  getPatientById,
-  getStats,
-  listAppointments,
-  updateAppointment,
-  updatePatient
-} from "../data/store.js";
+await initDb();
+const app=express();
+const server=http.createServer(app);
+const io=new SocketServer(server,{allowRequest:(req,callback)=>{
+  const origin=req.headers.origin;
+  callback(null,!origin || sameOrigin(origin,req.headers.host));
+}});
+const staticDir=path.join(root,"frontend/static");
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-dotenv.config();
-
-const app = express();
-const server = http.createServer(app);
-const publicDir = path.resolve(__dirname, "../../frontend/static");
-const io = new SocketIOServer(server, {
-  cors: {
-    origin: process.env.CLIENT_URL || "http://localhost:4000",
-    methods: ["GET", "POST", "PUT", "PATCH"]
-  }
+function sameOrigin(origin,host) {
+  try { return new URL(origin).host===host; } catch { return false; }
+}
+app.disable("x-powered-by");
+if(config.production) app.set("trust proxy",1); // Use only behind your own HTTPS reverse proxy.
+app.set("timezone",config.timezone);
+app.use(helmet({
+  contentSecurityPolicy:{directives:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'"],imgSrc:["'self'","data:"],connectSrc:["'self'"],upgradeInsecureRequests:config.production?[]:null}},
+  strictTransportSecurity:config.production?undefined:false,
+}));
+app.use(cookieParser());
+app.use(express.json({limit:"64kb"}));
+app.use("/api",rateLimit({windowMs:60*1000,limit:240,standardHeaders:"draft-7",legacyHeaders:false,message:{message:"Too many requests. Try again shortly."}}));
+app.use("/api",(req,res,next)=>{
+  res.set("Cache-Control","no-store");
+  // Browser state mutations must be same-origin; custom clients can use cookies directly.
+  const origin=req.get("Origin");
+  if(!["GET","HEAD","OPTIONS"].includes(req.method) && ((origin && !sameOrigin(origin,req.get("host"))) || req.get("Sec-Fetch-Site")==="cross-site")) return next(new HttpError(403,"Cross-origin request rejected"));
+  next();
 });
 
-const uploadsDir = path.resolve(__dirname, "../storage");
-fs.mkdirSync(uploadsDir, { recursive: true });
-
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_, __, callback) => callback(null, uploadsDir),
-    filename: (_, file, callback) => {
-      const safeName = file.originalname.replace(/[^a-zA-Z0-9.\-_]/g, "_");
-      callback(null, `${Date.now()}-${safeName}`);
-    }
-  })
-});
-
-const jwtSecret = process.env.JWT_SECRET || "carepulse-secret";
-const adminPasskey = process.env.ADMIN_PASSKEY || "111111";
-
-app.use(cors({ origin: process.env.CLIENT_URL || "http://localhost:4000" }));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(express.static(publicDir));
-app.use("/uploads", express.static(uploadsDir));
-
-const signAdminToken = () => jwt.sign({ role: "admin" }, jwtSecret, { expiresIn: "8h" });
-
-const requireAdmin = (request, response, next) => {
-  const authHeader = request.headers.authorization || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
-
-  if (!token) {
-    return response.status(401).json({ message: "Missing admin token" });
-  }
-
-  try {
-    request.admin = jwt.verify(token, jwtSecret);
+io.use(async(socket,next)=>{
+  try{
+    const token=(socket.handshake.headers.cookie||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("doclink_session="))?.split("=")[1];
+    const user=await getSession(token);
+    if(!user) return next(new Error("Authentication required"));
+    socket.user=user;
     next();
-  } catch {
-    return response.status(401).json({ message: "Invalid or expired admin token" });
-  }
-};
-
-const emitDashboardUpdate = async () => {
-  const stats = await getStats();
-  io.emit("dashboard:update", stats);
-};
-
-app.get("/api/health", (_, response) => {
-  response.json({ ok: true });
+  }catch{next(new Error("Authentication required"));}
+});
+io.on("connection",socket=>{
+  const user=socket.user;
+  socket.join("user:"+user.id);
+  if(user.role==="admin") socket.join("admin");
+  if(user.patient_id) socket.join("patient:"+user.patient_id);
+  if(user.doctor_id) socket.join("doctor:"+user.doctor_id);
+  const timer=setTimeout(()=>socket.disconnect(true),8*60*60*1000);
+  socket.once("disconnect",()=>clearTimeout(timer));
+});
+app.set("notifyChange",(appointment)=>{
+  if(!appointment) return io.emit("clinic:changed"); // Authenticated clients only; no patient data.
+  io.to("admin").to("patient:"+appointment.patientId).to("doctor:"+appointment.doctorId).emit("clinic:changed");
 });
 
-app.get("/api/doctors", (_, response) => {
-  response.json({ doctors });
+app.get("/api/health",route(async(req,res)=>{await query("SELECT 1");res.json({ok:true});}));
+app.get("/api/config",(req,res)=>res.json({timezone:config.timezone,slotMinutes:30}));
+app.use("/api/auth",authRouter);
+app.use("/api/patients",patientsRouter);
+app.use("/api/doctors",doctorsRouter);
+app.use("/api/appointments",appointmentsRouter);
+app.use("/api",operationsRouter);
+app.use("/api",(req,res)=>res.status(404).json({message:"API endpoint not found"}));
+// Uploaded files are intentionally outside the public directory.
+app.use(express.static(staticDir,{dotfiles:"deny"}));
+app.get("/",(req,res)=>res.sendFile(path.join(staticDir,"index.html")));
+app.use((req,res)=>res.status(404).send("Not found"));
+app.use((error,req,res,next)=>{
+  if(res.headersSent) return next(error);
+  if(error instanceof multer.MulterError) return res.status(400).json({message:error.code==="LIMIT_FILE_SIZE"?"File exceeds 5 MB":"Upload one valid file"});
+  if(error.code==="23505") return res.status(409).json({message:error.constraint==="appointment_doctor_slot"?"This slot is already booked":"A record with these details already exists"});
+  if(error instanceof HttpError) return res.status(error.status).json({message:error.message});
+  if(error.status===400 || error.status===413) return res.status(error.status).json({message:"Invalid or oversized request"});
+  console.error("Request failed:",error.code||error.name,error.message);
+  res.status(500).json({message:"Something went wrong. Please try again."});
 });
 
-app.post("/api/auth/admin", (request, response) => {
-  const { passkey } = request.body;
-
-  if (!passkey || passkey !== adminPasskey) {
-    return response.status(401).json({ message: "Invalid admin passkey" });
-  }
-
-  response.json({ token: signAdminToken() });
-});
-
-app.post("/api/patients", async (request, response) => {
-  const { name, email, phone } = request.body;
-
-  if (!name || !email || !phone) {
-    return response.status(400).json({ message: "Name, email, and phone are required" });
-  }
-
-  const patient = await createPatient({ name, email, phone });
-  response.status(201).json(patient);
-});
-
-app.get("/api/patients/:id", async (request, response) => {
-  const patient = await getPatientById(request.params.id);
-
-  if (!patient) {
-    return response.status(404).json({ message: "Patient not found" });
-  }
-
-  response.json(patient);
-});
-
-app.put("/api/patients/:id", upload.single("identificationDocument"), async (request, response) => {
-  const payload = {
-    ...request.body,
-    treatmentConsent: request.body.treatmentConsent === "true",
-    disclosureConsent: request.body.disclosureConsent === "true",
-    privacyConsent: request.body.privacyConsent === "true",
-    identificationDocumentPath: request.file ? `/uploads/${request.file.filename}` : request.body.identificationDocumentPath || ""
-  };
-
-  if (payload.birthDate) {
-    payload.birthDate = new Date(payload.birthDate).toISOString().slice(0, 10);
-  }
-
-  const patient = await updatePatient(request.params.id, payload);
-
-  if (!patient) {
-    return response.status(404).json({ message: "Patient not found" });
-  }
-
-  response.json(patient);
-});
-
-app.post("/api/appointments", async (request, response) => {
-  const { patientId, doctorName, scheduleAt, reason, note } = request.body;
-
-  if (!patientId || !doctorName || !scheduleAt || !reason) {
-    return response.status(400).json({ message: "patientId, doctorName, scheduleAt, and reason are required" });
-  }
-
-  const appointment = await createAppointment({
-    patientId,
-    doctorName,
-    scheduleAt: new Date(scheduleAt).toISOString(),
-    reason,
-    note
-  });
-
-  io.emit("appointment:created", appointment);
-  await emitDashboardUpdate();
-  response.status(201).json(appointment);
-});
-
-app.get("/api/appointments", requireAdmin, async (_, response) => {
-  response.json(await listAppointments());
-});
-
-app.get("/api/appointments/:id", async (request, response) => {
-  const appointment = await getAppointmentById(request.params.id);
-
-  if (!appointment) {
-    return response.status(404).json({ message: "Appointment not found" });
-  }
-
-  response.json(appointment);
-});
-
-app.patch("/api/appointments/:id", requireAdmin, async (request, response) => {
-  const { doctorName, scheduleAt, reason, note, status, cancellationReason } = request.body;
-
-  const appointment = await updateAppointment(request.params.id, {
-    doctorName,
-    scheduleAt: scheduleAt ? new Date(scheduleAt).toISOString() : undefined,
-    reason,
-    note,
-    status,
-    cancellationReason
-  });
-
-  if (!appointment) {
-    return response.status(404).json({ message: "Appointment not found" });
-  }
-
-  io.emit("appointment:updated", appointment);
-  await emitDashboardUpdate();
-  response.json(appointment);
-});
-
-app.get("/api/stats", requireAdmin, async (_, response) => {
-  response.json(await getStats());
-});
-
-app.get("*", (request, response, next) => {
-  if (request.path.startsWith("/api") || request.path.startsWith("/uploads")) {
-    return next();
-  }
-
-  response.sendFile(path.join(publicDir, "index.html"));
-});
-
-io.on("connection", (socket) => {
-  socket.emit("dashboard:update", { message: "connected" });
-});
-
-const port = Number(process.env.PORT || 4000);
-server.listen(port, () => {
-  console.log(`DocLink API running on http://localhost:${port}`);
-});
+server.listen(config.port,()=>console.log("DocLink running at http://localhost:"+server.address().port));
+async function shutdown(){
+  io.close();
+  server.close(async()=>{await closeDb();process.exit(0);});
+}
+process.once("SIGINT",shutdown);
+process.once("SIGTERM",shutdown);
