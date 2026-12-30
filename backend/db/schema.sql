@@ -115,3 +115,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS audit_created_idx ON audit_logs(created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_consultation ON appointments(doctor_id)
+ WHERE doctor_id IS NOT NULL AND status='in_progress';
+CREATE UNIQUE INDEX IF NOT EXISTS appointment_patient_slot ON appointments(patient_id, schedule_at)
+ WHERE doctor_id IS NOT NULL AND status IN ('pending','scheduled','checked_in','in_progress');

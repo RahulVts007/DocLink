@@ -18,7 +18,10 @@ export async function initDb() {
     db = new PGlite(config.dataDir);
     await db.waitReady;
   }
-  const schema = await readFile(path.join(root, "backend/db/schema.sql"), "utf8");
+  const schema = await readFile(
+    path.join(root, "backend/db/schema.sql"),
+    "utf8",
+  );
   if (config.databaseUrl) await db.query(schema);
   else await db.exec(schema);
   // Seed only an empty directory, without overwriting changes made by admins.
@@ -26,10 +29,15 @@ export async function initDb() {
   if (!rows[0].count) {
     for (const doctor of doctors) {
       const id = randomUUID();
-      await query("INSERT INTO doctors(id,name,specialty,image) VALUES($1,$2,$3,$4)",
-        [id, doctor.name, doctor.specialty, doctor.image]);
+      await query(
+        "INSERT INTO doctors(id,name,specialty,image) VALUES($1,$2,$3,$4)",
+        [id, doctor.name, doctor.specialty, doctor.image],
+      );
       for (let day = 1; day <= 5; day++) {
-        await query("INSERT INTO doctor_hours VALUES($1,$2,540,1020)", [id, day]);
+        await query("INSERT INTO doctor_hours VALUES($1,$2,540,1020)", [
+          id,
+          day,
+        ]);
       }
     }
   }
@@ -37,10 +45,19 @@ export async function initDb() {
   if (!existing) {
     const password = config.adminPassword;
     if (password.length < 12 || Buffer.byteLength(password) > 72) {
-      throw new Error("Set ADMIN_PASSWORD to a password of 12-72 bytes before first startup.");
+      throw new Error(
+        "Set ADMIN_PASSWORD to a password of 12-72 bytes before first startup.",
+      );
     }
-    await query("INSERT INTO users(id,email,password_hash,name,role) VALUES($1,$2,$3,$4,'admin')",
-      [randomUUID(), config.adminEmail, await bcrypt.hash(password, 12), "Clinic administrator"]);
+    await query(
+      "INSERT INTO users(id,email,password_hash,name,role) VALUES($1,$2,$3,$4,'admin')",
+      [
+        randomUUID(),
+        config.adminEmail,
+        await bcrypt.hash(password, 12),
+        "Clinic administrator",
+      ],
+    );
   }
   await query("DELETE FROM sessions WHERE expires_at <= now()");
 }

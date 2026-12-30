@@ -10,7 +10,9 @@ export const config = {
   dataDir: process.env.DATA_DIR || path.join(root, "backend/local-db"),
   uploadsDir: process.env.UPLOADS_DIR || path.join(root, "backend/storage"),
   timezone: process.env.CLINIC_TIMEZONE || "Asia/Kolkata",
-  adminEmail: (process.env.ADMIN_EMAIL || "admin@example.test").trim().toLowerCase(),
+  adminEmail: (process.env.ADMIN_EMAIL || "admin@example.test")
+    .trim()
+    .toLowerCase(),
   adminPassword: process.env.ADMIN_PASSWORD || "",
 };
 
