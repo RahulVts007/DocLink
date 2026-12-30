@@ -8,7 +8,10 @@
     "build": "tailwindcss -i frontend/src/styles.css -o frontend/static/app.css --minify",
     "start": "node backend/src/index.js",
     "check": "node --check backend/src/index.js && node --check frontend/static/app.js",
-    "test": "node --test tests/api.test.js"
+    "test": "node --test tests/api.test.js",
+    "test:browser": "npm run build && node --test tests/browser.test.js",
+    "test:all": "npm test && npm run test:browser",
+    "format": "prettier --write \"backend/src/**/*.js\" backend/data/doctors.js frontend/static/app.js frontend/static/index.html frontend/src/styles.css \"tests/*.js\""
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.4",
@@ -27,6 +30,8 @@
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.5",
     "nodemon": "^3.1.9",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
     "tailwindcss": "^4.3.5"
   },
   "engines": {
