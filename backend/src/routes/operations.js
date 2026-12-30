@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { query } from "../db.js";
 import { requireAuth, role } from "../auth.js";
-import { route, uuid, requireValue } from "../errors.js";
+import { route, uuid, requireValue, likePattern } from "../errors.js";
 
 export const operationsRouter = Router();
 operationsRouter.use(["/notifications", "/admin"], requireAuth);
@@ -62,13 +62,13 @@ operationsRouter.get(
     );
     const { rows } = await query(
       "SELECT id,name,email,phone,stage,created_at FROM patients WHERE name ILIKE $1 OR email ILIKE $1 ORDER BY created_at DESC LIMIT 20 OFFSET $2",
-      ["%" + term + "%", (page - 1) * 20],
+      [likePattern(term), (page - 1) * 20],
     );
     const {
       rows: [count],
     } = await query(
       "SELECT count(*)::int AS total FROM patients WHERE name ILIKE $1 OR email ILIKE $1",
-      ["%" + term + "%"],
+      [likePattern(term)],
     );
     res.json({ patients: rows, total: count.total, page, pageSize: 20 });
   }),

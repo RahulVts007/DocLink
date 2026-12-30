@@ -4,11 +4,17 @@ import { DateTime } from "luxon";
 import { config } from "../config.js";
 import { one, query, transaction } from "../db.js";
 import { requireAuth, role, audit } from "../auth.js";
-import { route, uuid, text, requireValue } from "../errors.js";
+import { route, uuid, text, requireValue, likePattern } from "../errors.js";
 import { requestedSlot, verifySlot } from "../scheduling.js";
 
 export const appointmentsRouter = Router();
 appointmentsRouter.use(requireAuth);
+appointmentsRouter.use(
+  route(async (req, res, next) => {
+    await expirePending(req.app.get("notifyChange"));
+    next();
+  }),
+);
 
 const statuses = [
   "pending",
@@ -18,6 +24,7 @@ const statuses = [
   "completed",
   "cancelled",
   "no_show",
+  "expired",
 ];
 const baseColumns =
   "a.id,a.patient_id,a.patient_name,a.doctor_id,a.doctor_name,a.schedule_at,a.reason,a.note,a.status,a.cancellation_reason,a.checked_in_at,a.created_at,a.updated_at";
@@ -42,12 +49,44 @@ function canAccess(user, a) {
     (user.role === "patient" && user.patient_id === a.patient_id)
   );
 }
-async function notifyPatient(client, patientId, message) {
-  await client.query(
-    "INSERT INTO notifications(id,user_id,message) SELECT $1,id,$2 FROM users WHERE patient_id=$3",
-    [randomUUID(), message, patientId],
+async function notifyAppointment(client, a, patientMessage, staffMessage) {
+  const { rows } = await client.query(
+    "SELECT id,role FROM users WHERE patient_id=$1 OR role='admin' OR (doctor_id=$2 AND role='doctor')",
+    [a.patient_id, a.doctor_id],
   );
+  for (const user of rows)
+    await client.query(
+      "INSERT INTO notifications(id,user_id,message) VALUES($1,$2,$3)",
+      [
+        randomUUID(),
+        user.id,
+        user.role === "patient" ? patientMessage : staffMessage,
+      ],
+    );
 }
+
+// A request that was never confirmed is expired, not a patient no-show.
+export async function expirePending(notifyChange, now = new Date()) {
+  const expired = await transaction(async (client) => {
+    const { rows } = await client.query(
+      "UPDATE appointments SET status='expired',updated_at=now() WHERE status='pending' AND schedule_at<=$1 RETURNING id,patient_id,doctor_id",
+      [now.toISOString()],
+    );
+    for (const a of rows) {
+      await notifyAppointment(
+        client,
+        a,
+        "Your appointment request expired before confirmation.",
+        "An appointment request expired before confirmation.",
+      );
+      await audit(null, "appointment.expired", a.id, client);
+    }
+    return rows;
+  });
+  for (const a of expired)
+    notifyChange({ patientId: a.patient_id, doctorId: a.doctor_id });
+}
+
 function changed(req, a) {
   req.app.get("notifyChange")({
     patientId: a.patient_id,
@@ -67,7 +106,7 @@ appointmentsRouter.get(
     }
     const search = text(req.query.search, "Search", 100);
     if (search) {
-      values.push("%" + search + "%");
+      values.push(likePattern(search));
       const parameter = "$" + values.length;
       conditions.push(
         "(a.patient_name ILIKE " +
@@ -134,7 +173,7 @@ appointmentsRouter.post(
     const result = await transaction(async (client) => {
       const {
         rows: [patient],
-      } = await client.query("SELECT * FROM patients WHERE id=$1", [
+      } = await client.query("SELECT * FROM patients WHERE id=$1 FOR UPDATE", [
         req.user.patient_id,
       ]);
       requireValue(
@@ -163,10 +202,11 @@ appointmentsRouter.post(
           req.user.id,
         ],
       );
-      await notifyPatient(
+      await notifyAppointment(
         client,
-        patient.id,
+        a,
         "Your appointment request with " + doctor.name + " was received.",
+        "A new appointment request needs review.",
       );
       await audit(req.user.id, "appointment.requested", a.id, client);
       return a;
@@ -219,6 +259,11 @@ appointmentsRouter.patch(
         "Only upcoming requests can be rescheduled",
         409,
       );
+      requireValue(
+        new Date(a.schedule_at).getTime() !== slot.toMillis(),
+        "Choose a different appointment time",
+        409,
+      );
       await verifySlot(client, a.doctor_id, slot, a.id);
       const {
         rows: [updated],
@@ -226,10 +271,11 @@ appointmentsRouter.patch(
         "UPDATE appointments SET schedule_at=$2,status='pending',updated_at=now() WHERE id=$1 RETURNING *",
         [id, slot.toUTC().toISO()],
       );
-      await notifyPatient(
+      await notifyAppointment(
         client,
-        a.patient_id,
+        a,
         "Your appointment reschedule request was received.",
+        "An appointment reschedule request needs review.",
       );
       await audit(req.user.id, "appointment.rescheduled", id, client);
       return updated;
@@ -282,6 +328,12 @@ appointmentsRouter.patch(
         zone: config.timezone,
       });
       const today = DateTime.now().setZone(config.timezone).toISODate();
+      if (req.user.role === "patient" && status === "cancelled")
+        requireValue(
+          slot > DateTime.now(),
+          "Past appointments cannot be cancelled by patients",
+          409,
+        );
       if (status === "scheduled")
         requireValue(slot > DateTime.now(), "This request is in the past", 409);
       if (status === "checked_in")
@@ -339,14 +391,15 @@ appointmentsRouter.patch(
         "UPDATE appointments SET status=$2,cancellation_reason=COALESCE($3,cancellation_reason),consultation_note=COALESCE($4,consultation_note),prescription=COALESCE($5,prescription),checked_in_at=CASE WHEN $2='checked_in' THEN now() ELSE checked_in_at END,updated_at=now() WHERE id=$1 RETURNING *",
         [id, status, cancellation, consultation, prescription],
       );
-      await notifyPatient(
+      await notifyAppointment(
         client,
-        a.patient_id,
+        a,
         "Your appointment with " +
           a.doctor_name +
           " is now " +
           status.replaceAll("_", " ") +
           ".",
+        "An appointment is now " + status.replaceAll("_", " ") + ".",
       );
       await audit(req.user.id, "appointment." + status, id, client);
       return updated;

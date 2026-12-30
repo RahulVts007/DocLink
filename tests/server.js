@@ -3,6 +3,18 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
+import { Client as PgClient } from "pg";
+
+// The native regression suite writes data and deliberately terminates idle connections.
+if (process.env.TEST_DATABASE_URL) {
+  const { database } = new PgClient({
+    connectionString: process.env.TEST_DATABASE_URL,
+  });
+  if (!database?.endsWith("_test"))
+    throw new Error(
+      "TEST_DATABASE_URL must point to a dedicated disposable database ending in _test",
+    );
+}
 
 export const adminEmail = "admin@example.test";
 export const adminPassword = "Test-admin-password-123!";
@@ -21,6 +33,7 @@ export async function startServer(dir) {
     env: {
       ...process.env,
       NODE_ENV: "development",
+      TZ: process.env.TEST_SERVER_TZ || "Asia/Kolkata",
       DATABASE_URL: process.env.TEST_DATABASE_URL || "",
       CLINIC_TIMEZONE: testTimezone,
       PORT: "0",

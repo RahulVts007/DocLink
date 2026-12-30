@@ -1,11 +1,15 @@
 import { readFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { Pool } from "pg";
+import { Pool, types } from "pg";
+
 import { PGlite } from "@electric-sql/pglite";
 import bcrypt from "bcryptjs";
 import { config, root } from "./config.js";
 import { doctors } from "../data/doctors.js";
+
+// SQL DATE is a calendar date, not an instant in a time zone.
+types.setTypeParser(1082, (value) => value);
 
 let db;
 
@@ -13,6 +17,10 @@ export async function initDb() {
   if (db) return;
   if (config.databaseUrl) {
     db = new Pool({ connectionString: config.databaseUrl });
+    // pg removes failed idle clients; handle the event so Node stays alive.
+    db.on("error", (error) =>
+      console.error("Database connection lost:", error.code || error.name),
+    );
   } else {
     await mkdir(config.dataDir, { recursive: true });
     db = new PGlite(config.dataDir);
@@ -80,7 +88,7 @@ export async function transaction(fn) {
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => {});
     throw error;
   } finally {
     client.release();

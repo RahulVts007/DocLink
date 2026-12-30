@@ -24,6 +24,7 @@ const state = {
   doctorSearch: "",
   bookingDraft: { reason: "", note: "" },
   socket: null,
+  changingPassword: false,
 };
 const statusNames = {
   pending: "Pending",
@@ -33,6 +34,7 @@ const statusNames = {
   completed: "Completed",
   cancelled: "Cancelled",
   no_show: "No show",
+  expired: "Expired",
 };
 const statusColors = {
   pending: "bg-amber-50 text-amber-800",
@@ -42,6 +44,7 @@ const statusColors = {
   completed: "bg-brand-50 text-brand-700",
   cancelled: "bg-rose-50 text-rose-700",
   no_show: "bg-slate-100 text-slate-600",
+  expired: "bg-slate-100 text-slate-600",
 };
 const nav = {
   patient: [
@@ -185,9 +188,25 @@ const today = () =>
     day: "2-digit",
     timeZone: state.timezone,
   }).format(new Date());
+const latestBookingDate = () => {
+  const date = new Date(today() + "T00:00:00Z");
+  date.setUTCDate(date.getUTCDate() + 90);
+  return date.toISOString().slice(0, 10);
+};
+const validBookingDate = (date) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+  date >= today() &&
+  date <= latestBookingDate();
 const formData = (form) => Object.fromEntries(new FormData(form));
 let toastTimer;
 function message(text, error = false) {
+  const modalError = dialog.querySelector("#dialog-error");
+  if (error && dialog.open && modalError) {
+    modalError.textContent = text;
+    modalError.classList.remove("hidden");
+    modalError.scrollIntoView({ block: "nearest" });
+    return;
+  }
   toast.textContent = text;
   toast.className =
     "fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border px-5 py-4 text-sm shadow-lg " +
@@ -209,6 +228,7 @@ async function api(url, opts = {}) {
     if (response.status === 401 && state.user) {
       state.user = null;
       state.socket?.disconnect();
+      if (dialog.open) dialog.close();
       renderAuth();
       message("Your session expired. Sign in again.", true);
     }
@@ -359,6 +379,14 @@ function connectSocket() {
   state.socket?.disconnect();
   if (!window.io) return;
   state.socket = window.io();
+  state.socket.on("disconnect", (reason) => {
+    if (
+      reason === "io server disconnect" &&
+      state.user &&
+      !state.changingPassword
+    )
+      api("/auth/me").catch(() => {});
+  });
   let timer;
   state.socket.on("clinic:changed", () => {
     clearTimeout(timer);
@@ -598,14 +626,21 @@ async function book() {
       "</div>"
     );
   const selected = list.find((d) => d.id === state.doctor);
-  const slots = selected
-    ? await api(
+  let slots = { slots: [] };
+  let slotError = "";
+  if (selected) {
+    if (!validBookingDate(state.date)) state.date = today();
+    try {
+      slots = await api(
         "/doctors/" +
           selected.id +
           "/slots?date=" +
           encodeURIComponent(state.date),
-      )
-    : null;
+      );
+    } catch (error) {
+      slotError = error.message;
+    }
+  }
   return (
     heading(
       "Book appointment",
@@ -654,11 +689,19 @@ async function book() {
     (selected
       ? '<label class="mt-5 block"><span class="label">Preferred date</span><input type="date" id="booking-date" class="field" min="' +
         today() +
+        '" max="' +
+        latestBookingDate() +
         '" value="' +
         escape(state.date) +
         '"></label><div class="mt-4 flex items-center justify-between"><span class="label">Available times</span>' +
         button("Refresh", "refresh") +
-        '</div><div class="grid max-h-64 grid-cols-2 gap-2 overflow-y-auto pr-1">' +
+        "</div>" +
+        (slotError
+          ? '<p role="alert" class="my-2 text-sm text-rose-700">' +
+            escape(slotError) +
+            "</p>"
+          : "") +
+        '<div class="grid max-h-64 grid-cols-2 gap-2 overflow-y-auto pr-1">' +
         slots.slots
           .map((s) =>
             button(
@@ -869,7 +912,17 @@ async function doctors() {
                 'data-id="' + d.id + '"',
                 "btn",
               )
-            : '<span class="self-center text-xs text-brand-700">Login created</span>') +
+            : '<span class="self-center text-xs text-brand-700">Login created</span>' +
+              button(
+                "Manage login",
+                "manage-doctor-account",
+                'data-id="' + d.id + '"',
+              ) +
+              '<span class="self-center text-xs text-slate-500">' +
+              (!d.active || !d.login_enabled
+                ? "Login disabled"
+                : "Login enabled") +
+              "</span>") +
           "</div></article>",
       )
       .join("") +
@@ -1092,7 +1145,7 @@ function openDialog(title, content) {
   dialog.innerHTML =
     '<div class="sticky top-0 z-10 flex items-center justify-between border-b border-slate-100 bg-white px-5 py-4"><h2 class="text-lg font-semibold">' +
     escape(title) +
-    '</h2><button type="button" aria-label="Close dialog" class="rounded-lg px-3 py-1.5 text-xl text-slate-500 hover:bg-slate-100" data-action="close-dialog">×</button></div><div class="max-h-[75vh] overflow-y-auto p-5">' +
+    '</h2><button type="button" aria-label="Close dialog" class="rounded-lg px-3 py-1.5 text-xl text-slate-500 hover:bg-slate-100" data-action="close-dialog">×</button></div><div id="dialog-error" role="alert" class="hidden mx-5 mt-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-800"></div><div class="max-h-[75vh] overflow-y-auto p-5">' +
     content +
     "</div>";
   if (!dialog.open) dialog.showModal();
@@ -1116,7 +1169,10 @@ async function appointmentDetail(id) {
     doctor = state.user.role === "doctor";
   let actions = "";
   if (patient) {
-    if (["pending", "scheduled"].includes(a.status)) {
+    if (
+      ["pending", "scheduled"].includes(a.status) &&
+      new Date(a.schedule_at) > new Date()
+    ) {
       actions += statusButton(
         "Cancel appointment",
         "cancelled",
@@ -1169,6 +1225,9 @@ async function appointmentDetail(id) {
         : "") +
       '<dl class="grid grid-cols-2 gap-4">' +
       detail("Patient", a.patient_name) +
+      (!patient
+        ? detail("Phone", a.patient_phone) + detail("Email", a.patient_email)
+        : "") +
       detail("Doctor", "Dr. " + a.doctor_name) +
       detail("Scheduled", dateTime(a.schedule_at)) +
       detail("Reason", a.reason) +
@@ -1212,18 +1271,29 @@ async function showPatient(id) {
       docsList(list),
   );
 }
-async function showReschedule(id, doctor, date = today()) {
+async function showReschedule(id, doctor, date = today(), previousForm = null) {
   const { slots } = await api(
     "/doctors/" + doctor + "/slots?date=" + encodeURIComponent(date),
   );
+  if (
+    previousForm &&
+    (!dialog.open ||
+      !previousForm.isConnected ||
+      previousForm.querySelector("#reschedule-date").value !== date)
+  )
+    return;
   openDialog(
     "Reschedule appointment",
     '<form id="reschedule-form" data-id="' +
       id +
       '" data-doctor="' +
       doctor +
+      '" data-date="' +
+      escape(date) +
       '" class="grid gap-4"><label><span class="label">New date</span><input class="field" id="reschedule-date" min="' +
       today() +
+      '" max="' +
+      latestBookingDate() +
       '" type="date" value="' +
       escape(date) +
       '" required></label><label><span class="label">Available time</span><select class="field" name="scheduleAt" required><option value="">Choose a time</option>' +
@@ -1380,6 +1450,27 @@ async function performAction(btn) {
           '<p class="text-xs text-slate-500">Use a unique password and share it privately with the doctor.</p><button class="btn" type="submit">Create login</button></form>',
       );
       return;
+    case "manage-doctor-account": {
+      const { doctors: list } = await api("/doctors");
+      const d = list.find((doctor) => doctor.id === id);
+      openDialog(
+        "Manage doctor login",
+        '<form id="manage-doctor-account-form" data-id="' +
+          id +
+          '" class="grid gap-4">' +
+          checkField("enabled", "Allow doctor to sign in", d.login_enabled) +
+          field(
+            "newPassword",
+            "New password (optional)",
+            "",
+            "password",
+            false,
+            'minlength="12" autocomplete="new-password"',
+          ) +
+          '<p class="text-xs text-slate-500">Disabling login or resetting a password signs the doctor out of all devices. Inactive doctors cannot sign in.</p><button class="btn" type="submit">Save login settings</button></form>',
+      );
+      return;
+    }
     case "edit-hours": {
       const { hours: rows } = await api("/doctors/" + id + "/hours");
       openDialog("Working hours", hoursForm(id, rows));
@@ -1408,16 +1499,29 @@ document.addEventListener("click", async (event) => {
 document.addEventListener("change", async (event) => {
   try {
     if (event.target.id === "booking-date") {
+      if (!validBookingDate(event.target.value)) {
+        event.target.value = validBookingDate(state.date)
+          ? state.date
+          : today();
+        message("Choose a date within the next 90 days", true);
+        return;
+      }
       state.date = event.target.value;
       state.slot = "";
       await render();
     }
     if (event.target.id === "reschedule-date") {
       const form = event.target.closest("form");
+      if (!validBookingDate(event.target.value)) {
+        event.target.value = form.dataset.date;
+        message("Choose a date within the next 90 days", true);
+        return;
+      }
       await showReschedule(
         form.dataset.id,
         form.dataset.doctor,
         event.target.value,
+        form,
       );
     }
   } catch (error) {
@@ -1458,7 +1562,12 @@ document.addEventListener("submit", async (event) => {
         return;
       }
       case "password-form":
-        await api("/auth/password", { method: "POST", body: values });
+        state.changingPassword = true;
+        try {
+          await api("/auth/password", { method: "POST", body: values });
+        } finally {
+          state.changingPassword = false;
+        }
         connectSocket();
         message("Password updated");
         await render();
@@ -1521,6 +1630,15 @@ document.addEventListener("submit", async (event) => {
         await api("/doctors/" + form.dataset.id + "/account", {
           method: "POST",
           body: values,
+        });
+        break;
+      case "manage-doctor-account-form":
+        await api("/doctors/" + form.dataset.id + "/account", {
+          method: "PATCH",
+          body: {
+            enabled: values.enabled === "on",
+            ...(values.newPassword ? { newPassword: values.newPassword } : {}),
+          },
         });
         break;
       case "hours-form": {

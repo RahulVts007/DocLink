@@ -27,7 +27,7 @@ const fields = {
 };
 
 const profileColumns =
-  "id,name,email,phone,birth_date,gender,address,occupation,emergency_contact_name,emergency_contact_number,primary_physician,insurance_provider,insurance_policy_number,allergies,current_medication,family_medical_history,past_medical_history,treatment_consent,disclosure_consent,privacy_consent,stage";
+  "id,name,email,phone,birth_date::text AS birth_date,gender,address,occupation,emergency_contact_name,emergency_contact_number,primary_physician,insurance_provider,insurance_policy_number,allergies,current_medication,family_medical_history,past_medical_history,treatment_consent,disclosure_consent,privacy_consent,stage";
 
 patientsRouter.get(
   "/me",
@@ -100,6 +100,10 @@ patientsRouter.put(
         req.user.id,
         name,
       ]);
+      await client.query(
+        "UPDATE appointments SET patient_name=$2,patient_phone=$3 WHERE patient_id=$1",
+        [req.user.patient_id, name, phone],
+      );
       await audit(
         req.user.id,
         "patient.profile.updated",
@@ -107,6 +111,7 @@ patientsRouter.put(
         client,
       );
     });
+    req.app.get("notifyChange")();
     res.json({ message: "Profile saved" });
   }),
 );
@@ -142,6 +147,7 @@ patientsRouter.get(
 
 const upload = multer({
   storage: multer.memoryStorage(),
+  defParamCharset: "utf8",
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
 });
 

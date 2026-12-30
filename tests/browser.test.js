@@ -85,6 +85,16 @@ test(
       .check();
     await patient.getByRole("button", { name: "Save profile" }).click();
     await patient.getByText("Profile saved", { exact: true }).waitFor();
+    assert.equal(
+      await patient.getByLabel("Date of birth").inputValue(),
+      "2000-01-01",
+    );
+    await patient.getByRole("button", { name: "Save profile" }).click();
+    await patient.getByText("Profile saved", { exact: true }).waitFor();
+    assert.equal(
+      await patient.getByLabel("Date of birth").inputValue(),
+      "2000-01-01",
+    );
 
     const admin = await makePage();
     await signIn(admin, adminEmail, adminPassword);
@@ -121,9 +131,16 @@ test(
     await waitHeading(patient, "Book appointment");
     await patient.getByLabel("Search doctors").fill("Browser Doctor");
     await patient.getByRole("button", { name: /Dr\. Browser Doctor/ }).click();
+    const bookingDate = patient.locator("#booking-date");
+    const clinicToday = DateTime.now().setZone(testTimezone);
+    const lastDate = clinicToday.plus({ days: 90 }).toISODate();
+    assert.equal(await bookingDate.getAttribute("max"), lastDate);
+    await bookingDate.fill(clinicToday.plus({ days: 91 }).toISODate());
     await patient
-      .locator("#booking-date")
-      .fill(DateTime.now().setZone(testTimezone).plus({ days: 1 }).toISODate());
+      .getByText("Choose a date within the next 90 days", { exact: true })
+      .waitFor();
+    assert.equal(await bookingDate.inputValue(), clinicToday.toISODate());
+    await bookingDate.fill(clinicToday.plus({ days: 1 }).toISODate());
     await patient.locator('[data-action="select-slot"]').first().click();
     await patient.getByLabel("Reason for visit").fill("Routine checkup");
     await patient
@@ -148,6 +165,10 @@ test(
       .locator("dialog")
       .getByText("Confirmed", { exact: true })
       .waitFor();
+    await admin.getByRole("button", { name: "No show", exact: true }).click();
+    const modalError = admin.locator("dialog [role=alert]");
+    await modalError.waitFor();
+    assert.match(await modalError.textContent(), /not started yet/);
     await admin.getByRole("button", { name: "Close dialog" }).click();
     // Patient browser receives the authenticated Socket.IO invalidation.
     await patient
@@ -155,19 +176,31 @@ test(
       .getByText("Confirmed", { exact: true })
       .waitFor({ timeout: 10000 });
     await admin.screenshot({ path: "test-results/admin.png", fullPage: true });
+    await patient.getByRole("button", { name: "View details" }).first().click();
+    await patient
+      .getByRole("button", { name: "Reschedule", exact: true })
+      .click();
+    const rescheduleDate = patient.locator("#reschedule-date");
+    assert.equal(await rescheduleDate.getAttribute("max"), lastDate);
+    await rescheduleDate.fill(clinicToday.plus({ days: 91 }).toISODate());
+    await patient.locator("dialog [role=alert]").waitFor();
+    assert.equal(await rescheduleDate.inputValue(), clinicToday.toISODate());
+    await rescheduleDate.fill(clinicToday.plus({ days: 2 }).toISODate());
+    await patient.locator("#reschedule-date").waitFor();
+    await patient.getByRole("button", { name: "Close dialog" }).click();
 
     await clickNav(patient, "Documents");
     await waitHeading(patient, "Documents");
     await patient.locator("input[type=file]").setInputFiles({
-      name: "sample.pdf",
+      name: "रिपोर्ट-é.pdf",
       mimeType: "application/pdf",
       buffer: Buffer.from("%PDF-1.4\nDemo"),
     });
     await patient.getByRole("button", { name: "Upload", exact: true }).click();
-    await patient.getByText("sample.pdf", { exact: true }).waitFor();
+    await patient.getByText("रिपोर्ट-é.pdf", { exact: true }).waitFor();
     const download = patient.waitForEvent("download");
     await patient.getByRole("link", { name: "Download", exact: true }).click();
-    assert.equal((await download).suggestedFilename(), "sample.pdf");
+    assert.equal((await download).suggestedFilename(), "रिपोर्ट-é.pdf");
     await patient.getByRole("button", { name: "Remove", exact: true }).click();
     await patient
       .getByRole("button", { name: "Remove document", exact: true })
@@ -254,6 +287,32 @@ test(
       patient,
       "browser.patient@example.test",
       "Browser-changed-password-123!",
+    );
+    await clickNav(doctor, "Notifications");
+    await doctor
+      .getByText("A new appointment request needs review.", { exact: true })
+      .waitFor();
+    await clickNav(admin, "Notifications");
+    await admin
+      .getByText("A new appointment request needs review.", { exact: true })
+      .waitFor();
+    await clickNav(admin, "Doctors");
+    await card.getByRole("button", { name: "Manage login" }).click();
+    await admin.getByLabel("Allow doctor to sign in").uncheck();
+    await admin.getByRole("button", { name: "Save login settings" }).click();
+    await card.getByText("Login disabled", { exact: true }).waitFor();
+    await waitHeading(doctor, "Welcome back");
+    await card.getByRole("button", { name: "Manage login" }).click();
+    await admin.getByLabel("Allow doctor to sign in").check();
+    await admin
+      .getByLabel("New password (optional)")
+      .fill("Browser-reset-password-123!");
+    await admin.getByRole("button", { name: "Save login settings" }).click();
+    await card.getByText("Login enabled", { exact: true }).waitFor();
+    await signIn(
+      doctor,
+      "browser.doctor@example.test",
+      "Browser-reset-password-123!",
     );
     assert.deepEqual(errors, []);
     console.log(

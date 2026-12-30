@@ -1,7 +1,7 @@
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Router } from "express";
-import { rateLimit } from "express-rate-limit";
+import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { one, query, transaction } from "./db.js";
 import { config } from "./config.js";
 import {
@@ -21,13 +21,37 @@ const cookieOptions = {
   secure: config.production,
   path: "/",
 };
-const loginLimit = rateLimit({
+const limitOptions = {
   windowMs: 15 * 60 * 1000,
-  limit: 20,
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { message: "Too many attempts. Try again in 15 minutes." },
+};
+const signupLimit = rateLimit({ ...limitOptions, limit: 60 });
+const loginLimit = rateLimit({
+  ...limitOptions,
+  limit: 100,
+  skipSuccessfulRequests: true,
 });
+const accountLoginLimit = rateLimit({
+  ...limitOptions,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) =>
+    ipKeyGenerator(req.ip) +
+    ":" +
+    (typeof req.body?.email === "string"
+      ? req.body.email.trim().toLowerCase().slice(0, 254)
+      : ""),
+});
+const passwordLimit = rateLimit({
+  ...limitOptions,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => req.user.id,
+});
+const enabled =
+  "u.login_enabled AND (u.role<>'doctor' OR EXISTS(SELECT 1 FROM doctors d WHERE d.id=u.doctor_id AND d.active))";
 
 export function publicUser(user) {
   return {
@@ -44,7 +68,8 @@ export async function getSession(token) {
   if (!token || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token))
     return null;
   return one(
-    "SELECT u.*, s.expires_at AS session_expires_at,s.token_hash AS session_hash FROM sessions s JOIN users u ON s.user_id=u.id WHERE s.token_hash=$1 AND s.expires_at>now()",
+    "SELECT u.*, s.expires_at AS session_expires_at,s.token_hash AS session_hash FROM sessions s JOIN users u ON s.user_id=u.id WHERE s.token_hash=$1 AND s.expires_at>now() AND " +
+      enabled,
     [hash(token)],
   );
 }
@@ -76,15 +101,29 @@ export async function audit(
 }
 
 async function startSession(req, res, user) {
-  if (typeof req.cookies[COOKIE] === "string")
-    await query("DELETE FROM sessions WHERE token_hash=$1", [
-      hash(req.cookies[COOKIE]),
-    ]);
   const token = randomBytes(32).toString("hex");
-  await query("INSERT INTO sessions VALUES($1,$2,now()+interval '8 hours')", [
-    hash(token),
-    user.id,
-  ]);
+  await transaction(async (client) => {
+    // Serialize session creation with password resets and login revocation.
+    const {
+      rows: [current],
+    } = await client.query(
+      "SELECT u.* FROM users u WHERE u.id=$1 AND " + enabled + " FOR UPDATE",
+      [user.id],
+    );
+    requireValue(
+      current && current.password_hash === user.password_hash,
+      "Invalid email or password",
+      401,
+    );
+    if (typeof req.cookies[COOKIE] === "string")
+      await client.query("DELETE FROM sessions WHERE token_hash=$1", [
+        hash(req.cookies[COOKIE]),
+      ]);
+    await client.query(
+      "INSERT INTO sessions VALUES($1,$2,now()+interval '8 hours')",
+      [hash(token), user.id],
+    );
+  });
   res.cookie(COOKIE, token, { ...cookieOptions, maxAge: 8 * 60 * 60 * 1000 });
   res.json({ user: publicUser(user) });
 }
@@ -92,7 +131,7 @@ async function startSession(req, res, user) {
 export const authRouter = Router();
 authRouter.post(
   "/signup",
-  loginLimit,
+  signupLimit,
   route(async (req, res) => {
     const name = text(req.body.name, "Name", 100, true);
     const userEmail = email(req.body.email);
@@ -124,6 +163,7 @@ authRouter.post(
 authRouter.post(
   "/login",
   loginLimit,
+  accountLoginLimit,
   route(async (req, res) => {
     const userEmail = email(req.body.email);
     const pass = req.body.password;
@@ -132,7 +172,10 @@ authRouter.post(
       "Invalid email or password",
       401,
     );
-    const user = await one("SELECT * FROM users WHERE email=$1", [userEmail]);
+    const user = await one(
+      "SELECT u.* FROM users u WHERE u.email=$1 AND " + enabled,
+      [userEmail],
+    );
     // Compare with a fixed valid hash even when the email is unknown.
     const valid = await bcrypt.compare(
       pass,
@@ -164,7 +207,7 @@ authRouter.post(
 authRouter.post(
   "/password",
   requireAuth,
-  loginLimit,
+  passwordLimit,
   route(async (req, res) => {
     const current = req.body.currentPassword;
     requireValue(
@@ -178,16 +221,21 @@ authRouter.post(
     requireValue(nextPassword !== current, "Choose a different password");
     const passwordHash = await bcrypt.hash(nextPassword, 12);
     await transaction(async (client) => {
-      await client.query("UPDATE users SET password_hash=$2 WHERE id=$1", [
-        req.user.id,
-        passwordHash,
-      ]);
+      const { rows } = await client.query(
+        "UPDATE users SET password_hash=$2 WHERE id=$1 AND password_hash=$3 RETURNING id",
+        [req.user.id, passwordHash, req.user.password_hash],
+      );
+      requireValue(
+        rows.length,
+        "Password changed elsewhere. Sign in again.",
+        409,
+      );
       await client.query("DELETE FROM sessions WHERE user_id=$1", [
         req.user.id,
       ]);
       await audit(req.user.id, "auth.password.changed", null, client);
     });
     req.app.get("disconnectUser")(req.user.id);
-    await startSession(req, res, req.user);
+    await startSession(req, res, { ...req.user, password_hash: passwordHash });
   }),
 );

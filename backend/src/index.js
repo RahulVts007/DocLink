@@ -11,7 +11,7 @@ import { initDb, closeDb, query } from "./db.js";
 import { authRouter, getSession } from "./auth.js";
 import { patientsRouter } from "./routes/patients.js";
 import { doctorsRouter } from "./routes/doctors.js";
-import { appointmentsRouter } from "./routes/appointments.js";
+import { appointmentsRouter, expirePending } from "./routes/appointments.js";
 import { operationsRouter } from "./routes/operations.js";
 import { HttpError, route } from "./errors.js";
 
@@ -141,27 +141,23 @@ app.use((req, res) => res.status(404).send("Not found"));
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
   if (error instanceof multer.MulterError)
-    return res
-      .status(400)
-      .json({
-        message:
-          error.code === "LIMIT_FILE_SIZE"
-            ? "File exceeds 5 MB"
-            : "Upload one valid file",
-      });
+    return res.status(400).json({
+      message:
+        error.code === "LIMIT_FILE_SIZE"
+          ? "File exceeds 5 MB"
+          : "Upload one valid file",
+    });
   if (error.code === "23505")
-    return res
-      .status(409)
-      .json({
-        message:
-          error.constraint === "appointment_doctor_slot"
-            ? "This slot is already booked"
-            : error.constraint === "appointment_patient_slot"
-              ? "You already have an appointment at this time"
-              : error.constraint === "one_active_consultation"
-                ? "Finish the current consultation first"
-                : "A record with these details already exists",
-      });
+    return res.status(409).json({
+      message:
+        error.constraint === "appointment_doctor_slot"
+          ? "This slot is already booked"
+          : error.constraint === "appointment_patient_slot"
+            ? "You already have an appointment at this time"
+            : error.constraint === "one_active_consultation"
+              ? "Finish the current consultation first"
+              : "A record with these details already exists",
+    });
   if (error instanceof HttpError)
     return res.status(error.status).json({ message: error.message });
   if (error.status === 400 || error.status === 413)
@@ -172,10 +168,21 @@ app.use((error, req, res, next) => {
   res.status(500).json({ message: "Something went wrong. Please try again." });
 });
 
+// Also expire requests when nobody is actively browsing.
+const expirationTimer = setInterval(
+  () =>
+    expirePending(app.get("notifyChange")).catch((error) =>
+      console.error("Appointment expiration failed:", error.code || error.name),
+    ),
+  30000,
+);
+expirationTimer.unref();
+await expirePending(app.get("notifyChange"));
 server.listen(config.port, () =>
   console.log("DocLink running at http://localhost:" + server.address().port),
 );
 async function shutdown() {
+  clearInterval(expirationTimer);
   io.close(async () => {
     await closeDb();
     process.exit(0);

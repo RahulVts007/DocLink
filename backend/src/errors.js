@@ -55,3 +55,7 @@ export function uuid(value) {
   );
   return value;
 }
+
+// Treat user search input as literal text, not SQL LIKE wildcards.
+export const likePattern = (value) =>
+  "%" + value.replace(/[\\%_]/g, "\\$&") + "%";

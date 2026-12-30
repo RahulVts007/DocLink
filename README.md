@@ -211,23 +211,24 @@ erDiagram
 | notifications | In-app appointment changes and read state |
 | audit_logs | Actor, resource, action and timestamp |
 
-The original `patients` and `appointments` tables are preserved. New columns and tables are additive, and schema initialization is centralized. Back up an existing database before upgrading. Legacy patient records are **not** automatically linked to newly created accounts, historical appointments without a doctor ID do not reserve a new-system slot, and pre-v2 file paths are not exposed. A real data migration needs verified identity matching and manual reconciliation of legacy appointments/documents.
+The original `patients` and `appointments` tables are preserved. The bug-fix update adds an idempotent `users.login_enabled` column (existing accounts default to enabled). New columns and tables are additive, and schema initialization is centralized. Back up an existing database before upgrading. Legacy patient records are **not** automatically linked to newly created accounts, historical appointments without a doctor ID do not reserve a new-system slot, and pre-v2 file paths are not exposed. A real data migration needs verified identity matching and manual reconciliation of legacy appointments/documents.
 
 ### Booking and concurrency
 
 1. A registered patient selects a doctor and date.
 2. The server generates available slots from working hours, excludes past and occupied slots, and returns UTC timestamps plus local labels.
-3. Booking uses a database transaction. It locks the doctor row, rechecks the hours and existing booking, then inserts the request.
+3. Booking uses a database transaction. It locks the patient and doctor rows, rechecks the hours and existing booking, then inserts the request.
 4. Partial unique database indexes prevent simultaneous active bookings for the same doctor or patient and starting time, even if two requests race.
-5. The patient gets an in-app notification. The affected patient, assigned doctor and admin sockets receive an invalidation event.
+5. The patient, assigned doctor account and administrators receive in-app notifications on requests and status changes. Staff notifications contain generic scheduling messages, not clinical notes. Affected sockets receive an invalidation event.
 
-Appointments have a fixed 30-minute duration. Weekly working hours cannot be changed if that would invalidate upcoming active bookings. All times use the configured clinic time zone at input/output and UTC internally.
+Appointments have a fixed 30-minute duration. Weekly working hours cannot be changed if that would invalidate upcoming active bookings. All appointment times use the configured clinic time zone at input/output and UTC internally. Date-of-birth values remain calendar dates (YYYY-MM-DD), not UTC timestamps. Booking and rescheduling allow today through 90 days ahead. Daylight-saving gaps are skipped and repeated times display their distinct time-zone abbreviations.
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending
     pending --> scheduled
     pending --> cancelled
+    pending --> expired
     scheduled --> checked_in
     scheduled --> cancelled
     scheduled --> no_show
@@ -236,7 +237,7 @@ stateDiagram-v2
     in_progress --> completed
 ```
 
-A patient can request a new time for an upcoming pending or confirmed appointment, returning it to pending for approval. Check-in is allowed on the clinic appointment date. Doctors can start one consultation at a time. Queue position is based on check-in order and active consultations; it is not a predicted waiting time.
+A patient can request a **different** time for an upcoming pending or confirmed appointment, returning it to pending for approval. Patients cannot cancel appointments after their scheduled start. Unconfirmed requests automatically become Expired when their slot passes (checked at startup, during appointment requests and every 30 seconds); confirmed overdue appointments remain available for staff to mark as no-show. Patient name and phone changes update existing appointment contact fields. Check-in is allowed on the clinic appointment date. Doctors can start one consultation at a time. Queue position is based on check-in order and active consultations; it is not a predicted waiting time.
 
 ## REST API
 
@@ -261,6 +262,7 @@ All listed endpoints other than signup, login, health and config require an auth
 | POST | /api/doctors | Admin adds doctor |
 | PATCH | /api/doctors/:id | Admin edits doctor |
 | POST | /api/doctors/:id/account | Admin provisions doctor login |
+| PATCH | /api/doctors/:id/account | Admin resets password and/or sets login enabled state |
 | GET | /api/doctors/:id/slots?date=YYYY-MM-DD | Available slots |
 | GET / PUT | /api/doctors/:id/hours | Admin / assigned doctor |
 | GET | /api/appointments | Role-scoped, filterable list (20/page) |
@@ -280,7 +282,8 @@ All listed endpoints other than signup, login, health and config require an auth
 
 - No shared admin passkey, predictable signing key, localStorage tokens or public uploads.
 - Passwords are hashed with bcrypt. Session tokens are generated from cryptographic randomness and only their SHA-256 hashes are stored.
-- Cookies are HttpOnly, SameSite=Strict, and Secure in production. Logout revokes the session; changing passwords revokes all other sessions.
+- Cookies are HttpOnly, SameSite=Strict, and Secure in production. Logout revokes the session; changing passwords revokes all other sessions. Deactivating a doctor blocks their login and revokes their sessions. Doctors → Manage login lets an admin disable or enable access independently of directory availability and reset a password. Password resets and disabling login revoke existing HTTP sessions and Socket.IO connections; enabling login does not override doctor deactivation.
+- Signup is limited to 60 attempts per IP per 15 minutes. Login is limited to 100 failed attempts per IP and 10 failed attempts per email/IP per 15 minutes; successful logins do not consume the failed-login budget. Password changes have a separate 10-failure limit per authenticated user. The general API limit remains 240 requests/minute/IP. These in-memory limits are single-instance defaults; tune and share storage for production.
 - Centralized input validation, permission checks, rate limits, same-origin mutation checks, Helmet security headers, parameterized queries and escaped HTML.
 - Each patient may store up to 20 documents. Uploaded documents have a 5 MB cap and PDF/JPEG/PNG signature checks. They use random filenames outside the public directory and attachment-only downloads. This is not malware scanning or a guarantee that a document is safe.
 - Audit logs record important actions; they are not tamper-evident.
@@ -300,18 +303,18 @@ npm run test:browser
 npm run test:all
 ```
 
-Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` if you use a custom Chromium executable. The suites start real application servers on ephemeral ports, use new temporary embedded PostgreSQL databases, run without external services, and delete synthetic test data at teardown. To test the native PostgreSQL adapter, set `TEST_DATABASE_URL` to a **dedicated, empty, disposable database** before running `npm test`. The suite writes fictional records and does not clear that external database; never point it at real data.
+Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` if you use a custom Chromium executable. The suites start real application servers on ephemeral ports, use new temporary embedded PostgreSQL databases, run without external services, and delete synthetic test data at teardown. To test the native PostgreSQL adapter, set `TEST_DATABASE_URL` to a **dedicated, empty, disposable database ending in _test** before running `npm test` or `npm run test:browser` (use a fresh database per suite). Test server Node timezone defaults to Asia/Kolkata; set `TEST_SERVER_TZ` to override. The workflow test clinic timezone is selected to allow same-day appointment checks. The suite writes fictional records, does not clear that external database, and deliberately terminates idle PostgreSQL connections in the idle-connection-loss regression. Never point it at real data.
 
 API scenarios cover guest access, signup and login, role/ownership rejection, malformed input, CSRF protection, consent and profile persistence, doctor management and hours, document upload/access/deletion, duplicate booking under concurrent requests, rescheduling/cancelling, appointment state transitions, queue updates, clinical note access, notifications, admin search/export and audit, socket authentication, password changes, logout and persistence across server restart.
 
-Browser scenarios exercise login/signup, profile, admin doctor/account/hours, booking and live confirmation, documents, notifications, doctor patient details, audit, text escaping and responsive navigation. Screenshots are written to `test-results/` and excluded from Git.
+Browser scenarios exercise login/signup, profile, admin doctor/account/hours, booking and live confirmation, documents, notifications, doctor patient details, audit, text escaping and responsive navigation. Screenshots are written to `test-results/` and excluded from Git. The regression tests additionally check repeated birth-date saves, Unicode document names, real PostgreSQL idle-connection loss, doctor account revocation and password reset, successful clinic logins, staff notifications, expiry, late cancellation, literal searches, identical-time rescheduling, DST wall-clock slots, date-picker recovery and visible dialog errors.
 
 For the recorded verification results, see [TEST_REPORT.md](TEST_REPORT.md).
 
 ## Roadmap
 
 - Password recovery and verified account invitations
-- Clinic-specific holiday schedules, waitlist and automatic expired-request cleanup
+- Clinic-specific holiday schedules and waitlist
 - Email/SMS reminder jobs with retries
 - Multi-clinic separation
 - Managed private object storage and malware scanning

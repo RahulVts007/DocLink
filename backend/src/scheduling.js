@@ -64,7 +64,10 @@ export async function verifySlot(client, doctorId, time, ignoreId = null) {
   requireValue(
     hours &&
       minute >= hours.start_minute &&
-      minute + SLOT_MINUTES <= hours.end_minute,
+      minute + SLOT_MINUTES <= hours.end_minute &&
+      wallSlots(time.startOf("day"), hours).some(
+        (candidate) => candidate.toMillis() === time.toMillis(),
+      ),
     "This slot is outside the doctor's working hours",
     409,
   );
@@ -96,15 +99,30 @@ export async function availableSlots(doctorId, dateString) {
   const occupied = new Set(
     rows.map((row) => new Date(row.schedule_at).getTime()),
   );
+  return wallSlots(date, hours)
+    .filter((time) => time > DateTime.now() && !occupied.has(time.toMillis()))
+    .map((time) => ({
+      at: time.toUTC().toISO(),
+      label: time.toFormat(
+        time.getPossibleOffsets().length > 1 ? "h:mm a ZZZZ" : "h:mm a",
+      ),
+    }));
+}
+
+// Enumerate actual instants for each scheduled wall-clock time on this date.
+export function wallSlots(date, hours) {
   const slots = [];
   for (
     let minute = hours.start_minute;
     minute + SLOT_MINUTES <= hours.end_minute;
     minute += SLOT_MINUTES
   ) {
-    const time = date.set({ hour: 0, minute: 0 }).plus({ minutes: minute });
-    if (time > DateTime.now() && !occupied.has(time.toMillis()))
-      slots.push({ at: time.toUTC().toISO(), label: time.toFormat("h:mm a") });
+    const hour = Math.floor(minute / 60);
+    const wallMinute = minute % 60;
+    const time = date.set({ hour, minute: wallMinute });
+    // Nonexistent spring-forward wall times are normalized by Luxon; skip them.
+    if (time.hour !== hour || time.minute !== wallMinute) continue;
+    slots.push(...time.getPossibleOffsets());
   }
-  return slots;
+  return slots.sort((a, b) => a.toMillis() - b.toMillis());
 }
