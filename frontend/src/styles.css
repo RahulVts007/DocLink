@@ -1,0 +1,69 @@
+@import "tailwindcss";
+@source "../static/index.html";
+@source "../static/app.js";
+@theme {
+  --color-brand-50: #edf9f5;
+  --color-brand-100: #d2f1e4;
+  --color-brand-200: #a6e3cc;
+  --color-brand-500: #13856e;
+  --color-brand-600: #0b725e;
+  --color-brand-700: #09594a;
+  --color-brand-900: #123d35;
+  --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+}
+@layer base {
+  body {
+    margin: 0;
+  }
+  button,
+  select {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #13856e;
+    outline-offset: 3px;
+  }
+}
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-700 disabled:opacity-50;
+  }
+  .btn-outline {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50;
+  }
+  .btn-danger {
+    @apply inline-flex items-center justify-center rounded-lg border border-rose-200 bg-white px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50;
+  }
+  .field {
+    @apply w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100;
+  }
+  .label {
+    @apply mb-1.5 block text-sm font-semibold text-slate-700;
+  }
+  .panel {
+    @apply rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm;
+  }
+  .nav-link {
+    @apply flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-100;
+  }
+  .nav-active {
+    @apply bg-brand-50 font-semibold text-brand-700 hover:bg-brand-50;
+  }
+  .table-head {
+    @apply border-b border-slate-200 bg-slate-50 px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500;
+  }
+  .table-cell {
+    @apply border-b border-slate-100 px-4 py-4 text-sm text-slate-700;
+  }
+  .pill {
+    @apply inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold;
+  }
+}
